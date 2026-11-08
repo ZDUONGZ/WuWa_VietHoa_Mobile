@@ -156,7 +156,7 @@ Trên môi trường Windows, chạy kiểm thử bằng script tiện ích:
 - **Trưởng dự án & Phát triển Mobile App**: [ZDUONGZ](https://github.com/ZDUONGZ)
 - **Công cụ dịch thuật & Thuật ngữ**: WAHU Community
 - **Cộng đồng hỗ trợ**:
-  - [Facebook Cộng đồng](https://www.facebook.com/nguyen.ai.duon/)
-  - [Kênh TikTok Hướng dẫn](https://www.tiktok.com/@ngduong.137)
+  - [Facebook Cá Nhân](https://www.facebook.com/nguyen.ai.duon/)
+  - [Kênh TikTok Cá Nhân](https://www.tiktok.com/@ngduong.137)
 
 _Dự án phát triển phi lợi nhuận phục vụ cộng đồng người chơi Wuthering Waves tại Việt Nam._
