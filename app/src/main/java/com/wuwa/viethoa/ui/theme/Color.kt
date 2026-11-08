@@ -9,6 +9,7 @@ val Pink80 = Color(0xFFEFB8C8)
 val PrimaryMint = Color(0xFF00F5D4)
 val PrimaryMintGlow = Color(0xFF05D5B2)
 val PrimaryGold = Color(0xFFFFC107)
+val AccentCyan = Color(0xFF38BDF8)
 val DarkBackground = Color(0xFF080A0F)
 val CardBackground = Color(0x99121622) // ~60% opacity
 val GlassSurface = Color(0x990E121C) // ~60% opacity

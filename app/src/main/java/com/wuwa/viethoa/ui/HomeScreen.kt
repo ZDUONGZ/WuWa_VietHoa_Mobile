@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,7 +57,10 @@ import com.wuwa.viethoa.installer.GameStatus
 import com.wuwa.viethoa.installer.NameStyle
 import com.wuwa.viethoa.installer.PatchInstaller
 import com.wuwa.viethoa.ui.theme.*
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+
+private val AccentCyan = Color(0xFF38BDF8)
 
 enum class AppNavTab {
     VIET_HOA,
@@ -75,7 +79,8 @@ fun HomeScreen(
 
     var currentTab by remember { mutableStateOf(AppNavTab.VIET_HOA) }
     var selectedNameStyle by remember { mutableStateOf(NameStyle.ENGLISH) }
-    var selectedFont by remember { mutableStateOf(FontOption.LEXEND) }
+    var selectedFont by remember { mutableStateOf(FontOption.BE_VIETNAM_PRO) }
+    var fontScalePercent by remember { mutableIntStateOf(110) }
     var isOperating by remember { mutableStateOf(false) }
     var progressPercent by remember { mutableStateOf(-1f) }
     var consoleLogs by remember { mutableStateOf("Hệ thống sẵn sàng. Nhấn [Cài Đặt / Cập Nhật] để bắt đầu.") }
@@ -216,7 +221,12 @@ fun HomeScreen(
                                             progressPercent = 0f
                                             consoleLogs = "Bắt đầu quy trình nạp bản dịch..."
                                             coroutineScope.launch {
-                                                PatchInstaller.installPatch(context, selectedNameStyle, selectedFont) { status, percent ->
+                                                PatchInstaller.installPatch(
+                                                    context = context,
+                                                    nameStyle = selectedNameStyle,
+                                                    fontOption = selectedFont,
+                                                    fontScale = fontScalePercent / 100f
+                                                ) { status, percent ->
                                                     consoleLogs = status
                                                     progressPercent = percent
                                                 }
@@ -235,6 +245,7 @@ fun HomeScreen(
                                     ConfigSummaryCard(
                                         selectedNameStyle = selectedNameStyle,
                                         selectedFont = selectedFont,
+                                        fontScalePercent = fontScalePercent,
                                         expanded = showConfigSection,
                                         onToggleExpand = { showConfigSection = !showConfigSection }
                                     )
@@ -246,6 +257,8 @@ fun HomeScreen(
                                             onNameStyleChange = { selectedNameStyle = it },
                                             selectedFont = selectedFont,
                                             onFontChange = { selectedFont = it },
+                                            fontScalePercent = fontScalePercent,
+                                            onFontScaleChange = { fontScalePercent = it },
                                             enabled = !isOperating
                                         )
                                     }
@@ -268,7 +281,7 @@ fun HomeScreen(
                                                 isOperating = true
                                                 consoleLogs = "Đang gỡ bỏ bản Việt Hóa..."
                                                 coroutineScope.launch {
-                                                    PatchInstaller.uninstallPatch { status, percent ->
+                                                    PatchInstaller.uninstallPatch(context) { status, percent ->
                                                         consoleLogs = status
                                                         progressPercent = percent
                                                     }
@@ -490,7 +503,7 @@ fun InfoAndGuideScreen() {
                 }
 
                 DevInfoRow(label = "Trưởng dự án & Đóng gói:", value = "ZDUONGZ", valueColor = PrimaryMint)
-                DevInfoRow(label = "Biên dịch & Thuật ngữ:", value = "Wahu tool", valueColor = Color.White)
+                DevInfoRow(label = "Biên dịch & Thuật ngữ:", value = "Google Translate", valueColor = Color.White)
                 DevInfoRow(label = "Cơ chế nạp Mod:", value = "Unreal Engine 4 (~WuWaMods) + Shizuku", valueColor = PrimaryGold)
                 DevInfoRow(label = "Kho mã nguồn mở:", value = "github.com/ZDUONGZ", valueColor = PrimaryMint)
 
@@ -559,19 +572,92 @@ fun InfoAndGuideScreen() {
                     }
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
-                Box(
+                Spacer(modifier = Modifier.height(6.dp))
+                // Khối Ủng Hộ & Nhận Sự Hỗ Trợ
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(PrimaryMint.copy(alpha = 0.08f))
-                        .padding(8.dp),
-                    contentAlignment = Alignment.Center
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0x3300F5D4),
+                                    Color(0x260E1524)
+                                )
+                            )
+                        )
+                        .border(
+                            BorderStroke(
+                                1.dp,
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color(0x6600F5D4),
+                                        Color(0x33FFFFFF)
+                                    )
+                                )
+                            ),
+                            RoundedCornerShape(14.dp)
+                        )
+                        .padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Favorite,
+                            contentDescription = null,
+                            tint = Color(0xFFF43F5E),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "ỦNG HỘ DỰ ÁN & NHẬN SỰ HỖ TRỢ",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = PrimaryMint
+                        )
+                    }
+
                     Text(
-                        text = "Dự án phát triển phi lợi nhuận cho cộng đồng Wuthering Waves Việt Nam ❤️",
+                        text = "Quét mã QR dưới đây để ủng hộ nhóm hoặc liên hệ để nhận sự hỗ trợ cài đặt trực tiếp:",
                         fontSize = 11.sp,
-                        color = Color(0xFF94A3B8)
+                        color = Color(0xFFE2E8F0),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        lineHeight = 15.sp
+                    )
+
+                    // Ảnh mã QR
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White)
+                            .border(BorderStroke(1.5.dp, PrimaryMint), RoundedCornerShape(12.dp))
+                            .padding(6.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.qr_support),
+                            contentDescription = "Mã QR Hỗ Trợ & Ủng Hộ",
+                            modifier = Modifier
+                                .size(175.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+
+                    Text(
+                        text = "NGUYEN DAI DUONG · Nhận từ mọi ứng dụng ngân hàng / ví điện tử",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PrimaryMint
+                    )
+
+                    Text(
+                        text = "Cảm ơn sự đồng hành và ủng hộ của bạn dành cho WuWa Việt Hóa Mobile ❤️",
+                        fontSize = 10.sp,
+                        color = Color(0xFF94A3B8),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                 }
             }
@@ -953,6 +1039,7 @@ fun LaunchGameButton(context: Context) {
 fun ConfigSummaryCard(
     selectedNameStyle: NameStyle,
     selectedFont: FontOption,
+    fontScalePercent: Int,
     expanded: Boolean,
     onToggleExpand: () -> Unit
 ) {
@@ -980,7 +1067,7 @@ fun ConfigSummaryCard(
             Column {
                 Text("Cấu hình Việt Hóa:", fontSize = 11.sp, color = TextSecondary)
                 Text(
-                    text = "${selectedNameStyle.displayName.substringBefore(" (")} · ${selectedFont.displayName.substringBefore(" (")}",
+                    text = "${selectedNameStyle.displayName.substringBefore(" (")} · ${selectedFont.displayName.substringBefore(" (")} · Cỡ chữ $fontScalePercent%",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -1008,6 +1095,8 @@ fun DetailedConfigCard(
     onNameStyleChange: (NameStyle) -> Unit,
     selectedFont: FontOption,
     onFontChange: (FontOption) -> Unit,
+    fontScalePercent: Int,
+    onFontScaleChange: (Int) -> Unit,
     enabled: Boolean
 ) {
     Column(
@@ -1019,6 +1108,7 @@ fun DetailedConfigCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // 1. Phong cách tên nhân vật
         Text("1. Phong cách tên nhân vật:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PrimaryMint)
         NameStyle.entries.forEach { style ->
             val isSelected = selectedNameStyle == style
@@ -1065,9 +1155,17 @@ fun DetailedConfigCard(
         }
 
         Spacer(modifier = Modifier.height(4.dp))
+
+        // 2. Phông chữ tiếng Việt
         Text("2. Phông chữ tiếng Việt:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PrimaryGold)
         FontOption.entries.forEach { font ->
             val isSelected = selectedFont == font
+            val fontFam = when (font) {
+                FontOption.BE_VIETNAM_PRO -> FontFamily(Font(R.font.be_vietnam_pro_medium))
+                FontOption.SVN_GLORIA -> FontFamily(Font(R.font.svn_gloria_hallelujah))
+                FontOption.MONTSERRAT -> FontFamily(Font(R.font.montserrat_medium))
+                FontOption.NONE -> FontFamily.Default
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1082,12 +1180,137 @@ fun DetailedConfigCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(font.displayName, fontSize = 12.5.sp, color = if (isSelected) Color.White else TextSecondary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = font.displayName,
+                        fontSize = 13.sp,
+                        fontFamily = fontFam,
+                        color = if (isSelected) Color.White else TextSecondary
+                    )
+                    Text(
+                        text = "Vũ điệu thanh âm • Solaris-3",
+                        fontSize = 11.5.sp,
+                        fontFamily = fontFam,
+                        color = if (isSelected) PrimaryGold else Color(0xFF94A3B8)
+                    )
+                }
                 RadioButton(
                     selected = isSelected,
                     onClick = { if (enabled) onFontChange(font) },
                     enabled = enabled,
                     colors = RadioButtonDefaults.colors(selectedColor = PrimaryGold)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // 3. Thanh trượt điều chỉnh kích cỡ phông chữ (cá nhân hóa)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "3. Cỡ chữ trong game (Thanh trượt):",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = AccentCyan
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(AccentCyan.copy(alpha = 0.15f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                val tag = when (fontScalePercent) {
+                    110 -> " (Khuyên dùng)"
+                    100 -> " (Chuẩn game)"
+                    140 -> " (Cực đại)"
+                    80 -> " (Nhỏ nhất)"
+                    else -> ""
+                }
+                Text(
+                    text = "$fontScalePercent%$tag",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AccentCyan
+                )
+            }
+        }
+
+        Slider(
+            value = fontScalePercent.toFloat(),
+            onValueChange = { onFontScaleChange(it.roundToInt()) },
+            valueRange = 80f..140f,
+            enabled = enabled,
+            colors = SliderDefaults.colors(
+                thumbColor = AccentCyan,
+                activeTrackColor = AccentCyan,
+                inactiveTrackColor = Color(0x33FFFFFF)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        // Phím mốc chọn nhanh
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            listOf(80 to "80%", 90 to "90%", 100 to "100%", 110 to "110% (Gợi ý)", 125 to "125%", 140 to "140%").forEach { (scale, label) ->
+                val isSelected = fontScalePercent == scale
+                Text(
+                    text = label,
+                    fontSize = 10.sp,
+                    color = if (isSelected) AccentCyan else TextSecondary,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(enabled = enabled) { onFontScaleChange(scale) }
+                        .padding(horizontal = 2.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        // Khung xem trước mẫu phông chữ & cỡ chữ đang chọn
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0x33000000))
+                .border(BorderStroke(1.dp, Color(0x18FFFFFF)), RoundedCornerShape(8.dp))
+                .padding(10.dp)
+        ) {
+            val selectedFam = when (selectedFont) {
+                FontOption.BE_VIETNAM_PRO -> FontFamily(Font(R.font.be_vietnam_pro_medium))
+                FontOption.SVN_GLORIA -> FontFamily(Font(R.font.svn_gloria_hallelujah))
+                FontOption.MONTSERRAT -> FontFamily(Font(R.font.montserrat_medium))
+                FontOption.NONE -> FontFamily.Default
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Xem trước phông chữ & cỡ chữ:",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryGold
+                    )
+                    Text(
+                        text = "Tỷ lệ: $fontScalePercent%",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentCyan
+                    )
+                }
+                Text(
+                    text = "“Thanh âm ngân vang nơi hội tụ của vạn vật. Người lữ hành bước qua ngàn trùng dâu bể.”",
+                    fontSize = (13.5f * (fontScalePercent / 100f)).sp,
+                    fontFamily = selectedFam,
+                    color = Color.White
                 )
             }
         }
@@ -1160,7 +1383,7 @@ fun SystemStatusCards(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = if (gameStatus.isInstalled) "~WuWaMods OK" else "Chưa thấy",
+                    text = if (gameStatus.isInstalled) (if (gameStatus.detectedVersion.isNotBlank()) "Bản ${gameStatus.detectedVersion}" else "~mods OK") else "Chưa thấy",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (gameStatus.isInstalled) SuccessGreen else DangerRed

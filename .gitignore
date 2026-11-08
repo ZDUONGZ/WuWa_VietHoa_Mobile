@@ -10,7 +10,29 @@ app/build/
 .cxx
 local.properties
 *.apk
+*.pak
+*.db-shm
+*.db-wal
+*.log
+*.tmp
+logcat*.txt
+
+# Root scratch / dumps / extractions / screenshots
+*.png
+test_*.db
+clean_en_backup/
+latest_*
+old_*
+output/
+font/
+release_files/
 extracted/
 *.exe
 node_modules/
-release_files/
+__pycache__/
+*.pyc
+
+# Scratch translation dumps
+english_sentences_to_translate.json
+remaining_en.json
+untranslated_queue.json
