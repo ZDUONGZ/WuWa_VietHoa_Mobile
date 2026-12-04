@@ -21,12 +21,16 @@ logcat*.txt
 *.png
 test_*.db
 clean_en_backup/
+clean_3718_en/
 latest_*
 old_*
 output/
 font/
 release_files/
 extracted/
+tools/*.ini
+tools/*.txt
+tools/current_LocalStorage.db
 *.exe
 node_modules/
 __pycache__/

@@ -8,6 +8,9 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.view.Surface
 import android.view.TextureView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import java.io.File
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -23,6 +26,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -64,6 +68,7 @@ private val AccentCyan = Color(0xFF38BDF8)
 
 enum class AppNavTab {
     VIET_HOA,
+    MOD_SKIN,
     INFO_GUIDE
 }
 
@@ -307,8 +312,18 @@ fun HomeScreen(
                         }
                     }
 
+                    AppNavTab.MOD_SKIN -> {
+                        // TRANG 2: Cài Đặt & Quản Lý Mod Game, Skin Nhân Vật
+                        ModSkinScreen(
+                            isShizukuGranted = isShizukuGranted,
+                            gameStatus = gameStatus,
+                            onRequestShizuku = onRequestShizuku,
+                            onRefreshStatus = onRefreshStatus
+                        )
+                    }
+
                     AppNavTab.INFO_GUIDE -> {
-                        // TRANG 2: Thông Báo, Hướng Dẫn & Thông Tin Người Phát Triển
+                        // TRANG 3: Thông Báo, Hướng Dẫn & Thông Tin Người Phát Triển
                         InfoAndGuideScreen()
                     }
                 }
@@ -320,6 +335,710 @@ fun HomeScreen(
                 onTabSelect = { currentTab = it }
             )
         }
+    }
+}
+
+private fun copyUriToTempFile(context: Context, uri: Uri): File? {
+    return try {
+        val contentResolver = context.contentResolver
+        var fileName = "mod_${System.currentTimeMillis()}.pak"
+        contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (nameIndex != -1 && cursor.moveToFirst()) {
+                val queriedName = cursor.getString(nameIndex)
+                if (!queriedName.isNullOrBlank()) {
+                    fileName = queriedName
+                }
+            }
+        }
+        val tempFile = File(context.cacheDir, fileName)
+        contentResolver.openInputStream(uri)?.use { input ->
+            tempFile.outputStream().use { output ->
+                input.copyTo(output, bufferSize = 64 * 1024)
+            }
+        }
+        tempFile
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0) return "0 B"
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1.0) String.format(java.util.Locale.US, "%.1f MB", mb)
+    else String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+}
+
+@Composable
+fun ModSkinScreen(
+    isShizukuGranted: Boolean,
+    gameStatus: GameStatus,
+    onRequestShizuku: () -> Unit,
+    onRefreshStatus: () -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    var isOperating by remember { mutableStateOf(false) }
+    var progressPercent by remember { mutableFloatStateOf(-1f) }
+    var consoleLogs by remember { mutableStateOf("Sẵn sàng quản lý Mod & Skin. Chọn tệp .pak để bắt đầu.") }
+    var isCSharpEnvDisabled by remember { mutableStateOf(true) }
+
+    var installedMods by remember { mutableStateOf<List<com.wuwa.viethoa.installer.InstalledModItem>>(emptyList()) }
+    var conflicts by remember { mutableStateOf<List<com.wuwa.viethoa.installer.ModConflict>>(emptyList()) }
+    var isLoadingMods by remember { mutableStateOf(false) }
+
+    fun reloadInstalledMods() {
+        if (!isShizukuGranted) return
+        coroutineScope.launch {
+            isLoadingMods = true
+            val all = PatchInstaller.getAllInstalledMods()
+            installedMods = all
+            conflicts = PatchInstaller.detectModConflicts(all)
+            isCSharpEnvDisabled = PatchInstaller.isCSharpEnvDisabled()
+            isLoadingMods = false
+        }
+    }
+
+    LaunchedEffect(isShizukuGranted, gameStatus.isInstalled) {
+        if (isShizukuGranted) {
+            reloadInstalledMods()
+        }
+    }
+
+    // Launcher chọn tệp Mod .pak
+    val modPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isOperating = true
+            progressPercent = -1f
+            consoleLogs = "Đang đọc tệp Mod đã chọn..."
+            coroutineScope.launch {
+                val tempFile = copyUriToTempFile(context, uri)
+                if (tempFile != null && tempFile.exists()) {
+                    consoleLogs = "Đang nạp Mod [${tempFile.name}] vào game..."
+                    PatchInstaller.installModOrSkin(tempFile, isSkin = false) { status, percent ->
+                        consoleLogs = status
+                        progressPercent = percent
+                    }
+                    tempFile.delete()
+                    reloadInstalledMods()
+                } else {
+                    consoleLogs = "Lỗi: Không thể sao chép tệp Mod đã chọn."
+                }
+                isOperating = false
+                onRefreshStatus()
+            }
+        }
+    }
+
+    // Launcher chọn tệp Skin .pak
+    val skinPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isOperating = true
+            progressPercent = -1f
+            consoleLogs = "Đang đọc tệp Skin đã chọn..."
+            coroutineScope.launch {
+                val tempFile = copyUriToTempFile(context, uri)
+                if (tempFile != null && tempFile.exists()) {
+                    consoleLogs = "Đang nạp Skin [${tempFile.name}] vào game..."
+                    PatchInstaller.installModOrSkin(tempFile, isSkin = true) { status, percent ->
+                        consoleLogs = status
+                        progressPercent = percent
+                    }
+                    tempFile.delete()
+                    reloadInstalledMods()
+                } else {
+                    consoleLogs = "Lỗi: Không thể sao chép tệp Skin đã chọn."
+                }
+                isOperating = false
+                onRefreshStatus()
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+        if (!isShizukuGranted) {
+            SystemStatusCards(
+                isShizukuGranted = isShizukuGranted,
+                gameStatus = gameStatus,
+                onRequestShizuku = onRequestShizuku
+            )
+        }
+
+        // Khối Cảnh Báo Xung Đột Tài Nguyên (Nếu có)
+        if (conflicts.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0x33EF4444))
+                    .border(BorderStroke(1.5.dp, Color(0xFFEF4444)), RoundedCornerShape(18.dp))
+                    .padding(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = DangerRed, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = "PHÁT HIỆN ${conflicts.size} ĐIỂM XUNG ĐỘT TÀI NGUYÊN",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = DangerRed
+                        )
+                    }
+
+                    conflicts.forEach { conflict ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0x44000000))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Mục tiêu: ${conflict.targetName}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryGold
+                            )
+                            Text(
+                                text = "Các file trùng lặp: ${conflict.conflictingMods.joinToString(" ⚡ ")}",
+                                fontSize = 11.sp,
+                                color = Color.White
+                            )
+                            Text(
+                                text = conflict.description,
+                                fontSize = 10.5.sp,
+                                color = Color(0xFFCBD5E1)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Khối 1: Cài đặt Mod Game
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(GlassSurface)
+                .border(BorderStroke(1.dp, PrimaryMint.copy(alpha = 0.4f)), RoundedCornerShape(18.dp))
+                .padding(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(PrimaryMint.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Extension, contentDescription = null, tint = PrimaryMint, modifier = Modifier.size(18.dp))
+                        }
+                        Text("1. MOD GAME & TÍNH NĂNG", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = PrimaryMint)
+                    }
+                    Text(
+                        text = "HOTPATCH MOUNT",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Black,
+                        modifier = Modifier
+                            .background(PrimaryMint, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                Text(
+                    text = "Cài đặt các gói Mod script, tối ưu camera, đồ họa hoặc tính năng (.pak). Tự động nạp vào MountMod.txt & ~mods.",
+                    fontSize = 11.5.sp,
+                    color = Color(0xFFCBD5E1),
+                    lineHeight = 16.sp
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { modPickerLauncher.launch(arrayOf("*/*")) },
+                        enabled = isShizukuGranted && gameStatus.isInstalled && !isOperating,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryMint, contentColor = Color(0xFF081018))
+                    ) {
+                        Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Cài Mod (.pak)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            isOperating = true
+                            progressPercent = -1f
+                            consoleLogs = "Đang gỡ bỏ Mod..."
+                            coroutineScope.launch {
+                                PatchInstaller.uninstallMods(isSkin = false) { status, percent ->
+                                    consoleLogs = status
+                                    progressPercent = percent
+                                }
+                                reloadInstalledMods()
+                                isOperating = false
+                                onRefreshStatus()
+                            }
+                        },
+                        enabled = isShizukuGranted && !isOperating,
+                        modifier = Modifier.height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerRed)
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Gỡ Hết Mod", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Khối 2: Cài đặt Skin Nhân Vật
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(GlassSurface)
+                .border(BorderStroke(1.dp, PrimaryGold.copy(alpha = 0.4f)), RoundedCornerShape(18.dp))
+                .padding(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(PrimaryGold.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Palette, contentDescription = null, tint = PrimaryGold, modifier = Modifier.size(18.dp))
+                        }
+                        Text("2. MOD SKIN NHÂN VẬT", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = PrimaryGold)
+                    }
+                    Text(
+                        text = "CUSTOM MODEL",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Black,
+                        modifier = Modifier
+                            .background(PrimaryGold, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                Text(
+                    text = "Thay đổi trang phục, hiệu ứng kỹ năng hoặc ngoại hình nhân vật (.pak). Tự động nạp vào MountSkin.txt & ~mods.",
+                    fontSize = 11.5.sp,
+                    color = Color(0xFFCBD5E1),
+                    lineHeight = 16.sp
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { skinPickerLauncher.launch(arrayOf("*/*")) },
+                        enabled = isShizukuGranted && gameStatus.isInstalled && !isOperating,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryGold, contentColor = Color(0xFF081018))
+                    ) {
+                        Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Cài Skin (.pak)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            isOperating = true
+                            progressPercent = -1f
+                            consoleLogs = "Đang gỡ bỏ Skin..."
+                            coroutineScope.launch {
+                                PatchInstaller.uninstallMods(isSkin = true) { status, percent ->
+                                    consoleLogs = status
+                                    progressPercent = percent
+                                }
+                                reloadInstalledMods()
+                                isOperating = false
+                                onRefreshStatus()
+                            }
+                        },
+                        enabled = isShizukuGranted && !isOperating,
+                        modifier = Modifier.height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerRed)
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Gỡ Hết Skin", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Khối 3: Quản lý danh sách chi tiết Mod & Skin đang hoạt động
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(GlassSurface)
+                .border(BorderStroke(1.dp, PrimaryMint.copy(alpha = 0.4f)), RoundedCornerShape(18.dp))
+                .padding(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(PrimaryMint.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Layers, contentDescription = null, tint = PrimaryMint, modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = "3. DANH SÁCH MOD & SKIN (${installedMods.size})",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = PrimaryMint
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { reloadInstalledMods() },
+                        enabled = isShizukuGranted && !isOperating,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Làm mới",
+                            tint = if (isShizukuGranted) PrimaryMint else TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (installedMods.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x33000000))
+                            .padding(14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isLoadingMods) "Đang đọc danh sách Mount..." else "Chưa có file Mod hoặc Skin nào được nạp.",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        installedMods.forEach { modItem ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0x440B111A))
+                                    .border(
+                                        BorderStroke(
+                                            0.8.dp,
+                                            if (modItem.isSkin) PrimaryGold.copy(alpha = 0.35f) else PrimaryMint.copy(alpha = 0.35f)
+                                        ),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                if (modItem.isSkin) PrimaryGold.copy(alpha = 0.15f)
+                                                else PrimaryMint.copy(alpha = 0.15f)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            if (modItem.isSkin) Icons.Default.Palette else Icons.Default.Extension,
+                                            contentDescription = null,
+                                            tint = if (modItem.isSkin) PrimaryGold else PrimaryMint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = modItem.fileName,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (modItem.isSkin) "SKIN" else "MOD",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.Black,
+                                                modifier = Modifier
+                                                    .background(
+                                                        if (modItem.isSkin) PrimaryGold else PrimaryMint,
+                                                        RoundedCornerShape(4.dp)
+                                                    )
+                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                            )
+                                        }
+
+                                        Text(
+                                            text = "${formatFileSize(modItem.sizeBytes)} • SHA1: ${modItem.sha1.take(8)}",
+                                            fontSize = 10.5.sp,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        isOperating = true
+                                        progressPercent = -1f
+                                        consoleLogs = "Đang gỡ bỏ [${modItem.fileName}]..."
+                                        coroutineScope.launch {
+                                            PatchInstaller.uninstallSingleMod(modItem) { status ->
+                                                consoleLogs = status
+                                            }
+                                            reloadInstalledMods()
+                                            isOperating = false
+                                            onRefreshStatus()
+                                        }
+                                    },
+                                    enabled = isShizukuGranted && !isOperating,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.DeleteOutline,
+                                        contentDescription = "Gỡ bỏ mod",
+                                        tint = DangerRed,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Khối 4: Cấu hình Kuro Engine & C# Runtime Bypass
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(GlassSurface)
+                .border(BorderStroke(1.dp, Color(0x33FFFFFF)), RoundedCornerShape(18.dp))
+                .padding(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0x22FFFFFF)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                        Text("4. CẤU HÌNH KURO ENGINE (ENGINE.INI)", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0x33000000))
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Tắt Kuro C# Scripting (Bypass chặn mod)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("Kuro.Script.EnableCSharpEnv=0 trong Engine.ini", fontSize = 10.5.sp, color = TextSecondary)
+                    }
+                    Switch(
+                        checked = isCSharpEnvDisabled,
+                        onCheckedChange = { checked ->
+                            isCSharpEnvDisabled = checked
+                            coroutineScope.launch {
+                                PatchInstaller.toggleCSharpEnv(checked) { status ->
+                                    consoleLogs = status
+                                }
+                            }
+                        },
+                        enabled = isShizukuGranted && !isOperating
+                    )
+                }
+            }
+        }
+
+        // Khởi động Wuthering Waves
+        if (gameStatus.isInstalled && !isOperating) {
+            LaunchGameButton(context = context)
+        }
+
+        // Terminal Console Card
+        ConsoleTerminalCard(
+            log = consoleLogs,
+            progress = progressPercent,
+            isOperating = isOperating
+        )
+    }
+
+    // Lớp phủ đen toàn vùng - Khóa toàn bộ tương tác
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xF805080E))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {} // chặn toàn bộ thao tác chạm/click
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0x99111827))
+                .border(BorderStroke(1.2.dp, PrimaryGold.copy(alpha = 0.5f)), RoundedCornerShape(20.dp))
+                .padding(horizontal = 24.dp, vertical = 28.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(PrimaryGold.copy(alpha = 0.15f))
+                    .border(BorderStroke(1.5.dp, PrimaryGold.copy(alpha = 0.6f)), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Lock,
+                    contentDescription = "Đang khóa",
+                    tint = PrimaryGold,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+
+            Text(
+                text = "Chưa khả dụng, đang khóa",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+
+            Text(
+                text = "Tính năng Mod & Skin đang được tạm khóa để tiếp tục tối ưu hóa và hoàn thiện độ tương thích. Vui lòng quay lại trong các bản cập nhật tiếp theo!",
+                fontSize = 12.5.sp,
+                color = TextSecondary,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                lineHeight = 18.sp,
+                modifier = Modifier.widthIn(max = 280.dp)
+            )
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(PrimaryGold.copy(alpha = 0.15f))
+                    .border(BorderStroke(0.8.dp, PrimaryGold.copy(alpha = 0.5f)), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = "🔒 TẠM KHÓA",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PrimaryGold
+                )
+            }
+        }
+    }
     }
 }
 
@@ -502,17 +1221,46 @@ fun InfoAndGuideScreen() {
                     Text("THÔNG TIN NGƯỜI PHÁT TRIỂN", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
                 }
 
-                DevInfoRow(label = "Trưởng dự án & Đóng gói:", value = "ZDUONGZ", valueColor = PrimaryMint)
-                DevInfoRow(label = "Biên dịch & Thuật ngữ:", value = "Google Translate", valueColor = Color.White)
-                DevInfoRow(label = "Cơ chế nạp Mod:", value = "Unreal Engine 4 (~WuWaMods) + Shizuku", valueColor = PrimaryGold)
-                DevInfoRow(label = "Kho mã nguồn mở:", value = "github.com/ZDUONGZ", valueColor = PrimaryMint)
+                DevInfoRow(label = "Trưởng dự án & Đóng gói:", value = "ngduong137 (ZDUONGZ)", valueColor = PrimaryMint)
+                DevInfoRow(label = "Biên dịch & Thuật ngữ:", value = "WuWa VietHoa Team", valueColor = Color.White)
+                DevInfoRow(label = "Cơ chế nạp Mod:", value = "Kuro Hotpatch Mount + UE4 (~mods)", valueColor = PrimaryGold)
+                DevInfoRow(label = "Kho mã nguồn mở:", value = "github.com/ZDUONGZ/WuWa_VietHoa", valueColor = PrimaryMint)
 
                 Spacer(modifier = Modifier.height(4.dp))
-                // Các nút liên kết Mạng xã hội
+                // Các nút liên kết Mạng xã hội & GitHub
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // Nút GitHub
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x2600F5D4))
+                            .border(BorderStroke(1.dp, Color(0x6600F5D4)), RoundedCornerShape(10.dp))
+                            .clickable {
+                                try {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ZDUONGZ/WuWa_VietHoa"))
+                                    context.startActivity(intent)
+                                } catch (_: Exception) {}
+                            }
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Code,
+                            contentDescription = null,
+                            tint = PrimaryMint,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Column {
+                            Text("GitHub", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = PrimaryMint)
+                            Text("Releases", fontSize = 8.5.sp, color = TextSecondary)
+                        }
+                    }
+
                     // Nút Facebook
                     Row(
                         modifier = Modifier
@@ -526,19 +1274,19 @@ fun InfoAndGuideScreen() {
                                     context.startActivity(intent)
                                 } catch (_: Exception) {}
                             }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
                             Icons.Default.Share,
                             contentDescription = null,
                             tint = Color(0xFF60A5FA),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Column {
-                            Text("Facebook", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF60A5FA))
-                            Text("Cộng đồng & Support", fontSize = 9.sp, color = TextSecondary)
+                            Text("Facebook", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF60A5FA))
+                            Text("Hỗ trợ", fontSize = 8.5.sp, color = TextSecondary)
                         }
                     }
 
@@ -555,19 +1303,19 @@ fun InfoAndGuideScreen() {
                                     context.startActivity(intent)
                                 } catch (_: Exception) {}
                             }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
                             Icons.Default.Videocam,
                             contentDescription = null,
                             tint = Color(0xFFF43F5E),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Column {
-                            Text("TikTok", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF43F5E))
-                            Text("Video Hướng Dẫn", fontSize = 9.sp, color = TextSecondary)
+                            Text("TikTok", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF43F5E))
+                            Text("Video HD", fontSize = 8.5.sp, color = TextSecondary)
                         }
                     }
                 }
@@ -743,64 +1491,41 @@ fun AppBottomNavBar(
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Tab 1: Việt Hóa
-            val isTab1 = currentTab == AppNavTab.VIET_HOA
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .then(
-                        if (isTab1) Modifier
-                            .background(Brush.horizontalGradient(listOf(Color(0x3300F5D4), Color(0x1800F5D4))))
-                            .border(BorderStroke(1.dp, Color(0x6600F5D4)), RoundedCornerShape(14.dp))
-                        else Modifier
-                    )
-                    .clickable { onTabSelect(AppNavTab.VIET_HOA) }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    Icons.Default.Home,
-                    contentDescription = null,
-                    tint = if (isTab1) PrimaryMint else TextSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = "1. Việt Hóa",
-                    fontSize = 12.5.sp,
-                    fontWeight = if (isTab1) FontWeight.ExtraBold else FontWeight.Normal,
-                    color = if (isTab1) PrimaryMint else TextSecondary
-                )
-            }
+            val tabs = listOf(
+                Triple(AppNavTab.VIET_HOA, "Việt Hóa", Icons.Default.Translate),
+                Triple(AppNavTab.MOD_SKIN, "Mod & Skin", Icons.Default.Extension),
+                Triple(AppNavTab.INFO_GUIDE, "Hướng Dẫn", Icons.Default.Info)
+            )
 
-            // Tab 2: Thông Tin & Hướng Dẫn
-            val isTab2 = currentTab == AppNavTab.INFO_GUIDE
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .then(
-                        if (isTab2) Modifier
-                            .background(Brush.horizontalGradient(listOf(Color(0x3300F5D4), Color(0x1800F5D4))))
-                            .border(BorderStroke(1.dp, Color(0x6600F5D4)), RoundedCornerShape(14.dp))
-                        else Modifier
+            tabs.forEach { (tab, title, icon) ->
+                val isSelected = currentTab == tab
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .then(
+                            if (isSelected) Modifier
+                                .background(Brush.horizontalGradient(listOf(Color(0x3300F5D4), Color(0x1800F5D4))))
+                                .border(BorderStroke(1.dp, Color(0x6600F5D4)), RoundedCornerShape(14.dp))
+                            else Modifier
+                        )
+                        .clickable { onTabSelect(tab) }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = if (isSelected) PrimaryMint else TextSecondary,
+                        modifier = Modifier.size(18.dp)
                     )
-                    .clickable { onTabSelect(AppNavTab.INFO_GUIDE) }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    Icons.Default.Info,
-                    contentDescription = null,
-                    tint = if (isTab2) PrimaryMint else TextSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = "2. Hướng Dẫn",
-                    fontSize = 12.5.sp,
-                    fontWeight = if (isTab2) FontWeight.ExtraBold else FontWeight.Normal,
-                    color = if (isTab2) PrimaryMint else TextSecondary
-                )
+                    Text(
+                        text = title,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Normal,
+                        color = if (isSelected) PrimaryMint else TextSecondary
+                    )
+                }
             }
         }
     }

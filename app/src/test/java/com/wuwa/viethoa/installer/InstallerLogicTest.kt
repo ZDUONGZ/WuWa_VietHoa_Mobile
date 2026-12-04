@@ -5,6 +5,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class InstallerLogicTest {
 
@@ -157,5 +158,110 @@ class InstallerLogicTest {
         val result = PatchInstaller.resetEngineIniScale(existing)
         assertTrue(result.contains("ApplicationScale=1.000000"))
         assertTrue(!result.contains("ApplicationScale=1.300000"))
+    }
+
+    @Test
+    fun testCalculateSha1AndGenerateMountEntry() {
+        val temp = File.createTempFile("WuWaVH_Test", ".pak")
+        try {
+            temp.writeText("WuWaVietHoaTestContent", Charsets.UTF_8)
+            val sha1 = PatchInstaller.calculateSha1(temp)
+            assertEquals(40, sha1.length)
+            assertEquals(sha1.lowercase(), sha1)
+
+            val entry = PatchInstaller.generateMountEntry(temp, "Resource/Base")
+            val baseName = temp.name.removeSuffix(".pak")
+            assertTrue(entry.startsWith("Resource/Base/$baseName,${temp.length()},$sha1"))
+            assertTrue(entry.endsWith(",,,"))
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun testUpdateMountContent_EmptyOldContent() {
+        val entry1 = "Resource/Base/WuWaVHEN_99_P,12345,abcdef0123456789abcdef0123456789abcdef01,,,"
+        val result = PatchInstaller.updateMountContent("", listOf(entry1), listOf("WuWaVHEN_99_P"))
+        assertTrue(result.contains("::Mount::"))
+        assertTrue(result.contains(entry1))
+        assertTrue(result.contains("::Del::"))
+    }
+
+    @Test
+    fun testUpdateMountContent_ReplaceExistingAndPreserveOthers() {
+        val initialContent = """
+            ::Mount::
+            Resource/Base/OriginalPak,100,aaa,,,
+            Resource/Base/WuWaVHEN_99_P,200,bbb,,,
+            ::Del::
+        """.trimIndent()
+
+        val newEntry = "Resource/Base/WuWaVHEN_99_P,500,ccc,,,"
+        val result = PatchInstaller.updateMountContent(
+            initialContent,
+            listOf(newEntry),
+            listOf("WuWaVHEN_99_P")
+        )
+
+        assertTrue(result.contains("Resource/Base/OriginalPak,100,aaa,,,"))
+        assertTrue(result.contains("Resource/Base/WuWaVHEN_99_P,500,ccc,,,"))
+        assertTrue(!result.contains("bbb"))
+    }
+
+    @Test
+    fun testUpdateEngineIniCSharpEnv() {
+        val emptyIni = ""
+        val disabled = PatchInstaller.updateEngineIniCSharpEnv(emptyIni, disableCSharp = true)
+        assertTrue(disabled.contains("Kuro.Script.EnableCSharpEnv=0"))
+
+        val enabled = PatchInstaller.updateEngineIniCSharpEnv(disabled, disableCSharp = false)
+        assertTrue(!enabled.contains("Kuro.Script.EnableCSharpEnv=0"))
+    }
+
+    @Test
+    fun testSanitizePakFileName() {
+        assertEquals("Jinhsi_Summer_Bikini.pak", PatchInstaller.sanitizePakFileName("Jinhsi Summer Bikini.pak"))
+        assertEquals("Skin_Jinhsi_v1.0_test.pak", PatchInstaller.sanitizePakFileName("Skin,Jinhsi;v1.0 (test)!.pak"))
+        assertEquals("Mod_Camera_FOV.pak", PatchInstaller.sanitizePakFileName("Mod_Camera_FOV"))
+        val emptyResult = PatchInstaller.sanitizePakFileName("   ")
+        assertTrue(emptyResult.startsWith("custom_mod_"))
+        assertTrue(emptyResult.endsWith(".pak"))
+    }
+
+    @Test
+    fun testParseMountEntries() {
+        val mountContent = """
+            ::Mount::
+            Resource/Base/Jinhsi_Skin,123456,abc1234567890abcdef1234567890abcdef12,,,
+            Resource/Base/Weapon_Sword,654321,fedcba0987654321fedcba0987654321fedcba,,,
+            ::Del::
+        """.trimIndent()
+
+        val items = PatchInstaller.parseMountEntries(mountContent, isSkin = true)
+        assertEquals(2, items.size)
+        assertEquals("Jinhsi_Skin.pak", items[0].fileName)
+        assertEquals("Jinhsi_Skin", items[0].pakBaseName)
+        assertEquals(123456L, items[0].sizeBytes)
+        assertEquals(true, items[0].isSkin)
+
+        assertEquals("Weapon_Sword.pak", items[1].fileName)
+        assertEquals(654321L, items[1].sizeBytes)
+    }
+
+    @Test
+    fun testDetectModConflicts() {
+        val mod1 = InstalledModItem("Jinhsi_Summer.pak", "Jinhsi_Summer", 1000, "hash1", true)
+        val mod2 = InstalledModItem("Jinhsi_Kimono.pak", "Jinhsi_Kimono", 2000, "hash2", true)
+        val mod3 = InstalledModItem("Changli_RedDress.pak", "Changli_RedDress", 3000, "hash3", true)
+
+        val conflicts = PatchInstaller.detectModConflicts(listOf(mod1, mod2, mod3))
+        assertEquals(1, conflicts.size)
+        assertEquals("Jinhsi", conflicts[0].targetName)
+        assertEquals(2, conflicts[0].conflictingMods.size)
+        assertTrue(conflicts[0].conflictingMods.contains("Jinhsi_Summer.pak"))
+        assertTrue(conflicts[0].conflictingMods.contains("Jinhsi_Kimono.pak"))
+
+        val noConflicts = PatchInstaller.detectModConflicts(listOf(mod1, mod3))
+        assertEquals(0, noConflicts.size)
     }
 }
