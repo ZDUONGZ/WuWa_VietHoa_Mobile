@@ -40,3 +40,14 @@ __pycache__/
 english_sentences_to_translate.json
 remaining_en.json
 untranslated_queue.json
+
+# Local tools, agent notes, design drafts & Node tooling
+tools/
+.unslop-anything/
+designs/
+.claude/
+.husky/
+.lintstagedrc
+.prettierrc
+package.json
+package-lock.json

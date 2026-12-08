@@ -6,13 +6,27 @@ import androidx.compose.runtime.Composable
 
 private val DarkColorScheme = darkColorScheme(
     primary = PrimaryMint,
+    onPrimary = OnPrimaryMint,
+    primaryContainer = SurfaceElevated,
+    onPrimaryContainer = PrimaryMint,
     secondary = PrimaryGold,
+    onSecondary = OnPrimaryMint,
+    secondaryContainer = SurfaceElevated,
+    onSecondaryContainer = PrimaryGold,
+    tertiary = AccentCyan,
+    onTertiary = OnPrimaryMint,
     background = DarkBackground,
-    surface = CardBackground,
-    surfaceVariant = SurfaceVariant,
-    onPrimary = DarkBackground,
     onBackground = TextPrimary,
-    onSurface = TextPrimary
+    surface = SheetSurface,
+    onSurface = TextPrimary,
+    surfaceVariant = SurfaceElevated,
+    onSurfaceVariant = TextSecondary,
+    outline = OutlineSubtle,
+    outlineVariant = OutlineSubtle,
+    error = DangerText,
+    onError = DarkBackground,
+    errorContainer = DangerSurface,
+    onErrorContainer = DangerText
 )
 
 @Composable
@@ -21,6 +35,7 @@ fun WuWaVietHoaTheme(
 ) {
     MaterialTheme(
         colorScheme = DarkColorScheme,
+        typography = WuWaTypography,
         content = content
     )
 }

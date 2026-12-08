@@ -1,10 +1,16 @@
 package com.wuwa.viethoa
 
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.compose.runtime.*
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import com.wuwa.viethoa.installer.GameDetector
 import com.wuwa.viethoa.installer.GameStatus
@@ -45,17 +51,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
 
-        // Đăng ký lắng nghe Shizuku
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
         Shizuku.addRequestPermissionResultListener(permissionResultListener)
+
+        val appVersion = readAppVersion()
 
         setContent {
             WuWaVietHoaTheme {
                 HomeScreen(
                     isShizukuGranted = isShizukuGranted,
                     gameStatus = gameStatus,
+                    appVersion = appVersion,
                     onRequestShizuku = {
                         ShizukuManager.requestPermission()
                     },
@@ -77,6 +89,18 @@ class MainActivity : ComponentActivity() {
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
         Shizuku.removeRequestPermissionResultListener(permissionResultListener)
+    }
+
+    private fun readAppVersion(): String = try {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0)
+        }
+        info.versionName ?: "3.7.x"
+    } catch (_: Exception) {
+        "3.7.x"
     }
 
     private fun checkAllStatus() {
