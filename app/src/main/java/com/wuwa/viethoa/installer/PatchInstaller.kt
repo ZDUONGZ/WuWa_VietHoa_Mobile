@@ -1,6 +1,8 @@
 package com.wuwa.viethoa.installer
 
 import android.content.Context
+import android.net.Uri
+import com.wuwa.viethoa.shizuku.ShellResult
 import com.wuwa.viethoa.shizuku.ShizukuManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -8,9 +10,11 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.Locale
 
 enum class NameStyle(val displayName: String, val assetKeyword: String, val targetFilename: String) {
@@ -56,14 +60,52 @@ data class ModConflict(
 object PatchInstaller {
 
     // Kho lưu trữ phát hành bản dịch chính thức của tác giả ngduong137
-    var githubRepo: String = "ZDUONGZ/WuWa_VietHoa"
+    var githubRepo: String = "ZDUONGZ/WuWa_VietHoa_Mobile"
+    private const val FALLBACK_GITHUB_REPO = "ZDUONGZ/WuWa_VietHoa_Mobile"
 
     // Fallback CDN nếu không lấy được từ GitHub Releases API
-    private const val FALLBACK_RELEASE_URL = "https://github.com/ZDUONGZ/WuWa_VietHoa/releases/latest/download"
+    private const val FALLBACK_RELEASE_URL = "https://github.com/ZDUONGZ/WuWa_VietHoa_Mobile/releases/latest/download"
 
     // Định danh sao lưu độc quyền của dự án ngduong137
     const val BACKUP_SUFFIX = ".orig_ngduong137"
     private val HEX_CHARS = "0123456789abcdef".toCharArray()
+    private const val UE_PAK_MAGIC = 0x5A6F12E1
+
+    internal fun getWorkDir(context: Context): File {
+        val dir = context.externalCacheDir ?: context.cacheDir
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    /**
+     * Kiểm tra tệp tin có đúng cấu trúc footer Unreal Engine .pak (magic 0x5A6F12E1) hay không.
+     */
+    fun isValidPakFile(file: File): Boolean {
+        if (!file.exists() || file.length() < 204L) return false
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val tailLen = minOf(file.length(), 221L).toInt()
+                raf.seek(file.length() - tailLen)
+                val tail = ByteArray(tailLen)
+                raf.readFully(tail)
+                for (i in tail.size - 4 downTo 0) {
+                    val magic = (tail[i].toInt() and 0xFF) or
+                        ((tail[i + 1].toInt() and 0xFF) shl 8) or
+                        ((tail[i + 2].toInt() and 0xFF) shl 16) or
+                        ((tail[i + 3].toInt() and 0xFF) shl 24)
+                    if (magic == UE_PAK_MAGIC) return true
+                }
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun localPakCandidateNames(nameStyle: NameStyle): List<String> = when (nameStyle) {
+        NameStyle.ENGLISH -> listOf("WuWaVHEN_99_P.pak", "WuWaVH_EN_99_P.pak", "WUWAMOD_99_P.pak")
+        NameStyle.HAN_VIET -> listOf("WuWaVHHanViet_99_P.pak", "WuWaVH_HanViet_99_P.pak")
+    }
 
     /**
      * Tính toán SHA-1 checksum dạng hex chữ thường của một tệp tin.
@@ -92,8 +134,12 @@ object PatchInstaller {
      * Tạo dòng khai báo mount theo chuẩn cấu trúc nạp Hotpatch của Kuro Games:
      * Resource/Base/<TênFileKhôngĐuôiPak>,<DungLượngBytes>,<SHA1>,,,
      */
-    fun generateMountEntry(pakFile: File, relativePrefix: String = "Resource/Base"): String {
-        val safeName = sanitizePakFileName(pakFile.name)
+    fun generateMountEntry(
+        pakFile: File,
+        relativePrefix: String = "Resource/Base",
+        targetPakFileName: String = pakFile.name
+    ): String {
+        val safeName = sanitizePakFileName(targetPakFileName)
         val nameWithoutExt = safeName.removeSuffix(".pak")
         val size = pakFile.length()
         val sha1 = calculateSha1(pakFile)
@@ -225,6 +271,7 @@ object PatchInstaller {
      */
     fun updateEngineIniCSharpEnv(content: String, disableCSharp: Boolean): String {
         val targetParam = "Kuro.Script.EnableCSharpEnv"
+        val sectionHeader = "[/Script/Engine.Engine]"
         val lines = content.lines()
         val newLines = mutableListOf<String>()
         var found = false
@@ -243,12 +290,19 @@ object PatchInstaller {
         }
 
         if (disableCSharp && !found) {
-            // Thêm vào cuối file hoặc dưới section
-            if (newLines.isNotEmpty() && newLines.last().isNotBlank()) {
-                newLines.add("")
+            val existingIdx = newLines.indexOfFirst {
+                val t = it.trim()
+                t.equals(sectionHeader, ignoreCase = true) || t.equals("[Script/Engine.Engine]", ignoreCase = true)
             }
-            newLines.add("[Script/Engine.Engine]")
-            newLines.add("$targetParam=0")
+            if (existingIdx != -1) {
+                newLines.add(existingIdx + 1, "$targetParam=0")
+            } else {
+                if (newLines.isNotEmpty() && newLines.last().isNotBlank()) {
+                    newLines.add("")
+                }
+                newLines.add(sectionHeader)
+                newLines.add("$targetParam=0")
+            }
         }
 
         return newLines.joinToString("\n").trimEnd() + "\n"
@@ -312,6 +366,11 @@ object PatchInstaller {
     fun findMatchingPakAsset(assets: List<ReleaseAsset>, nameStyle: NameStyle): ReleaseAsset? {
         return assets.find { asset ->
             if (!asset.name.endsWith(".pak", ignoreCase = true)) return@find false
+            if (asset.name.startsWith("Font_", ignoreCase = true) ||
+                asset.name.startsWith("WahuFont_", ignoreCase = true)
+            ) {
+                return@find false
+            }
             when (nameStyle) {
                 NameStyle.ENGLISH -> {
                     asset.name.contains("VHEN", ignoreCase = true) ||
@@ -336,20 +395,45 @@ object PatchInstaller {
         }
     }
 
-    suspend fun autoRepairGetAppsObbIfNeeded() {
+    internal suspend fun writeRemoteTextFile(
+        remotePath: String,
+        content: String,
+        workDir: File?,
+        tempName: String,
+        commandRunner: suspend (String) -> ShellResult = { ShizukuManager.executeCommand(it) }
+    ): ShellResult {
+        if (workDir != null) {
+            val tmpFile = File(workDir, tempName)
+            return try {
+                tmpFile.writeText(content, Charsets.UTF_8)
+                commandRunner("cp -f \"${tmpFile.absolutePath}\" \"$remotePath\" && (chmod 664 \"$remotePath\" 2>/dev/null || true)")
+            } finally {
+                tmpFile.delete()
+            }
+        }
+        val b64 = Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
+        return commandRunner("printf '%s' '$b64' | base64 -d > \"$remotePath\" && (chmod 664 \"$remotePath\" 2>/dev/null || true)")
+    }
+
+    suspend fun autoRepairGetAppsObbIfNeeded(
+        commandRunner: suspend (String) -> ShellResult = { ShizukuManager.executeCommand(it) }
+    ) {
+        val pkg = GameDetector.activePackage
         val checkScript = "if [ ! -f \"${GameDetector.PAKS_PATH}/pakchunk0-Android_ASTC.pak\" ]; then " +
-            "apkPath=\$(pm path ${GameDetector.activePackage} 2>/dev/null | grep 'split_obbassets' | cut -d: -f2 | tr -d '\\r\\n'); " +
+            "apkPath=\$(pm path $pkg 2>/dev/null | grep 'split_obbassets' | cut -d: -f2 | tr -d '\\r\\n'); " +
             "if [ -n \"\$apkPath\" ] && [ -f \"\$apkPath\" ]; then " +
             "tmpObb=\"/data/local/tmp/main_obb.tmp\"; " +
             "unzip -p \"\$apkPath\" assets/main.obb.png > \"\$tmpObb\" 2>/dev/null; " +
             "if [ -s \"\$tmpObb\" ]; then " +
-            "unzip -o \"\$tmpObb\" -d \"${GameDetector.BASE_PATH}/\" 2>/dev/null; " +
-            "mkdir -p \"/storage/emulated/0/Android/obb/${GameDetector.activePackage}\"; " +
-            "cp \"\$tmpObb\" \"/storage/emulated/0/Android/obb/${GameDetector.activePackage}/main.182544764.${GameDetector.activePackage}.obb\" 2>/dev/null; " +
+            "unzip -o \"\$tmpObb\" -d \"${GameDetector.BASE_PATH}/\" >/dev/null 2>&1; " +
+            "verCode=\$(dumpsys package $pkg 2>/dev/null | grep -m1 'versionCode=' | sed -n 's/.*versionCode=\\([0-9]*\\).*/\\1/p'); " +
+            "if [ -n \"\$verCode\" ]; then " +
+            "mkdir -p \"/storage/emulated/0/Android/obb/$pkg\"; " +
+            "cp -f \"\$tmpObb\" \"/storage/emulated/0/Android/obb/$pkg/main.\${verCode}.$pkg.obb\" 2>/dev/null; " +
+            "fi; " +
             "chmod -R 775 \"${GameDetector.BASE_PATH}/Client/Content\" 2>/dev/null; " +
-            "rm -f \"\$tmpObb\"; " +
-            "fi; fi; fi"
-        ShizukuManager.executeCommand(checkScript)
+            "fi; rm -f \"\$tmpObb\"; fi; fi"
+        commandRunner(checkScript)
     }
 
     /**
@@ -364,43 +448,109 @@ object PatchInstaller {
         fontOption: FontOption = FontOption.BE_VIETNAM_PRO,
         fontScale: Float = 1.10f,
         disableCSharpEnv: Boolean = true,
+        localPakUri: Uri? = null,
+        commandRunner: suspend (String) -> ShellResult = { ShizukuManager.executeCommand(it) },
         onProgress: (status: String, progressPercent: Float) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
-        val cacheDir = context.cacheDir
-        val localPakFile = File(cacheDir, "patch_temp.pak")
-        val localFontFile = File(cacheDir, "font_temp.pak")
+        val workDir = getWorkDir(context)
+        val localPakFile = File(workDir, "patch_temp.pak")
+        val localFontFile = File(workDir, "font_temp.pak")
 
         try {
             // 0. Buộc dừng game trước khi can thiệp tệp
             onProgress("1/6: Đang tạm dừng ứng dụng game...", -1f)
-            ShizukuManager.executeCommand("am force-stop ${GameDetector.activePackage} >/dev/null 2>&1 || true")
+            commandRunner("am force-stop ${GameDetector.activePackage} >/dev/null 2>&1 || true")
 
             // 1. Chuẩn bị thư mục dữ liệu
             onProgress("2/6: Đang khởi tạo hệ thống thư mục nạp...", -1f)
-            autoRepairGetAppsObbIfNeeded()
+            autoRepairGetAppsObbIfNeeded(commandRunner)
 
             // Tạo cả thư mục ~mods và Saved/Resources/<ver>
             val ver = GameDetector.activeVersion
+            val hasVersionedResources = ver.isNotBlank()
             val resourceBasePath = GameDetector.getResourceBasePath(ver)
             val resourceMountPath = GameDetector.getResourceMountPath(ver)
 
-            val prepCmd = "mkdir -p \"${GameDetector.MODS_PATH}\" \"$resourceBasePath\" \"$resourceMountPath\" && rm -rf \"${GameDetector.LEGACY_MODS_PATH}\""
-            ShizukuManager.executeCommand(prepCmd)
-
-            // 2. Lấy thông tin Asset mới nhất từ GitHub Releases (ZDUONGZ/WuWa_VietHoa)
-            onProgress("3/6: Đang kết nối GitHub ($githubRepo) kiểm tra bản dịch mới nhất...", -1f)
-            val releaseAssets = fetchLatestReleaseAssets(githubRepo)
-
-            val pakAsset = findMatchingPakAsset(releaseAssets, nameStyle)
-            val downloadUrl = pakAsset?.downloadUrl ?: "$FALLBACK_RELEASE_URL/${nameStyle.targetFilename}"
-
-            onProgress("Đang tải gói dịch (${nameStyle.displayName})...", 0f)
-            val downloaded = downloadFileWithProgress(downloadUrl, localPakFile) { percent ->
-                onProgress("Đang tải dữ liệu: $percent%", percent / 100f)
+            val prepCmd = buildString {
+                append("mkdir -p \"${GameDetector.MODS_PATH}\" ")
+                if (hasVersionedResources) {
+                    append("\"$resourceBasePath\" \"$resourceMountPath\" ")
+                }
+                append("&& rm -rf \"${GameDetector.LEGACY_MODS_PATH}\"")
+            }
+            val prepResult = commandRunner(prepCmd)
+            if (!prepResult.isSuccess) {
+                onProgress("Lỗi tạo thư mục mod: ${prepResult.stderr.ifBlank { "Không thể ghi vào Android/data" }}", 0f)
+                return@withContext false
             }
 
-            if (!downloaded || !localPakFile.exists() || localPakFile.length() < 1024 * 1024) {
-                onProgress("Lỗi: File tải về không hợp lệ hoặc mạng bị gián đoạn.", 0f)
+            // 2. Chuẩn bị gói dịch (.pak): ưu tiên tệp người dùng chọn -> GitHub Releases -> /sdcard/Download/
+            var pakReady = false
+            var releaseAssets: List<ReleaseAsset> = emptyList()
+
+            if (localPakUri != null) {
+                onProgress("3/6: Đang đọc gói dịch đã chọn từ máy...", -1f)
+                try {
+                    context.contentResolver.openInputStream(localPakUri)?.use { input ->
+                        FileOutputStream(localPakFile).use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                        }
+                    }
+                    pakReady = isValidPakFile(localPakFile)
+                } catch (_: Exception) {
+                    pakReady = false
+                }
+                if (!pakReady) {
+                    onProgress("Lỗi: Tệp .pak đã chọn không hợp lệ hoặc không đọc được.", 0f)
+                    return@withContext false
+                }
+            } else {
+                onProgress("3/6: Đang kiểm tra bản dịch trên GitHub ($githubRepo)...", -1f)
+                releaseAssets = fetchLatestReleaseAssets(githubRepo)
+                if (releaseAssets.isEmpty() && githubRepo != FALLBACK_GITHUB_REPO) {
+                    releaseAssets = fetchLatestReleaseAssets(FALLBACK_GITHUB_REPO)
+                }
+
+                val pakAsset = findMatchingPakAsset(releaseAssets, nameStyle)
+                val downloadUrls = buildList {
+                    if (pakAsset != null) add(pakAsset.downloadUrl)
+                    add("$FALLBACK_RELEASE_URL/${nameStyle.targetFilename}")
+                }
+
+                for (url in downloadUrls) {
+                    onProgress("Đang tải gói dịch (${nameStyle.displayName})...", 0f)
+                    val ok = downloadFileWithProgress(url, localPakFile) { percent ->
+                        onProgress("Đang tải dữ liệu: $percent%", percent / 100f)
+                    }
+                    if (ok && isValidPakFile(localPakFile)) {
+                        pakReady = true
+                        break
+                    }
+                }
+
+                // Fallback ngoại tuyến: tìm tệp đã tải sẵn trong /storage/emulated/0/Download/
+                if (!pakReady) {
+                    onProgress("GitHub chưa có bản phát hành, đang tìm gói dịch trong thư mục Download...", -1f)
+                    val candidates = localPakCandidateNames(nameStyle)
+                    val searchScript = candidates.joinToString(" ") { "\"/storage/emulated/0/Download/$it\"" }
+                    val findRes = commandRunner(
+                        "for f in $searchScript; do if [ -s \"\$f\" ]; then echo \"\$f\"; break; fi; done"
+                    )
+                    val foundPath = findRes.stdout.lines().firstOrNull { it.isNotBlank() }?.trim()
+                    if (!foundPath.isNullOrBlank()) {
+                        val copyLocalRes = commandRunner("cp -f \"$foundPath\" \"${localPakFile.absolutePath}\"")
+                        if (copyLocalRes.isSuccess && isValidPakFile(localPakFile)) {
+                            pakReady = true
+                        }
+                    }
+                }
+            }
+
+            if (!pakReady || !isValidPakFile(localPakFile)) {
+                onProgress(
+                    "Lỗi: Không tải được gói dịch từ GitHub (404) và chưa thấy ${nameStyle.targetFilename} trong Download. Hãy chọn tệp .pak thủ công trong Cấu hình.",
+                    0f
+                )
                 return@withContext false
             }
 
@@ -410,107 +560,181 @@ object PatchInstaller {
                 onProgress("Đang chuẩn bị phông chữ (${fontOption.displayName})...", -1f)
                 try {
                     val assetList = context.assets.list("fonts") ?: emptyArray()
-                    val bundledPak = assetList.find { it.endsWith(".pak", ignoreCase = true) && it.contains(fontOption.assetKeyword, ignoreCase = true) }
+                    val bundledPak = assetList.find {
+                        it.endsWith(".pak", ignoreCase = true) && it.contains(fontOption.assetKeyword, ignoreCase = true)
+                    }
                     if (bundledPak != null) {
                         context.assets.open("fonts/$bundledPak").use { input ->
                             FileOutputStream(localFontFile).use { output -> input.copyTo(output) }
                         }
-                        fontFileReady = localFontFile.exists() && localFontFile.length() > 0
+                        fontFileReady = isValidPakFile(localFontFile)
                     }
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                    fontFileReady = false
+                }
 
                 if (!fontFileReady) {
+                    if (releaseAssets.isEmpty()) {
+                        releaseAssets = fetchLatestReleaseAssets(githubRepo)
+                    }
                     val fontAsset = findMatchingFontAsset(releaseAssets, fontOption)
                     val fontUrl = fontAsset?.downloadUrl ?: "$FALLBACK_RELEASE_URL/${fontOption.targetFilename}"
-                    fontFileReady = downloadFileWithProgress(fontUrl, localFontFile) { percent ->
+                    val ok = downloadFileWithProgress(fontUrl, localFontFile) { percent ->
                         onProgress("Đang tải phông chữ: $percent%", percent / 100f)
                     }
+                    fontFileReady = ok && isValidPakFile(localFontFile)
+                }
+
+                if (!fontFileReady) {
+                    onProgress("Lỗi: Không thể chuẩn bị gói phông chữ (${fontOption.displayName}).", 0f)
+                    return@withContext false
                 }
             }
 
             // 4. Nạp file PAK vào hệ thống:
-            // a) Ghi vào Saved/Resources/<version>/Resource/Base/
-            // b) Ghi vào Client/Content/Paks/~mods/ (Dual-mode)
+            // a) Ghi vào Client/Content/Paks/~mods/
+            // b) Ghi vào Saved/Resources/<version>/Resource/Base/ (nếu có version)
             onProgress("4/6: Đang nạp tệp bản dịch & phông chữ vào hệ thống game...", -1f)
 
-            // Xóa file cũ
-            val cleanOldCmd = "rm -f \"${GameDetector.MODS_PATH}/WuWaVH_\"*.pak \"${GameDetector.MODS_PATH}/WuWaVHEN_\"*.pak \"${GameDetector.MODS_PATH}/WuWaVHHanViet_\"*.pak \"$resourceBasePath/WuWaVH\"*.pak"
-            ShizukuManager.executeCommand(cleanOldCmd)
+            val cleanOldCmd = buildString {
+                append("rm -f \"${GameDetector.MODS_PATH}/WuWaVH_\"*.pak \"${GameDetector.MODS_PATH}/WuWaVHEN_\"*.pak \"${GameDetector.MODS_PATH}/WuWaVHHanViet_\"*.pak \"${GameDetector.MODS_PATH}/WUWAMOD_\"*.pak")
+                if (hasVersionedResources) {
+                    append(" \"$resourceBasePath/WuWaVH\"*.pak \"$resourceBasePath/WUWAMOD_\"*.pak")
+                }
+            }
+            commandRunner(cleanOldCmd)
 
-            // Sao chép bản dịch
             val targetPakName = nameStyle.targetFilename
-            ShizukuManager.executeCommand("cp -f \"${localPakFile.absolutePath}\" \"${GameDetector.MODS_PATH}/$targetPakName\"")
-            ShizukuManager.executeCommand("cp -f \"${localPakFile.absolutePath}\" \"$resourceBasePath/$targetPakName\"")
+            val copyModsRes = commandRunner(
+                "cp -f \"${localPakFile.absolutePath}\" \"${GameDetector.MODS_PATH}/$targetPakName\" && test -s \"${GameDetector.MODS_PATH}/$targetPakName\""
+            )
+            if (!copyModsRes.isSuccess) {
+                onProgress("Lỗi chép gói dịch vào ~mods: ${copyModsRes.stderr.ifBlank { "Không thể ghi tệp" }}", 0f)
+                return@withContext false
+            }
 
-            // Sao chép font nếu có
+            if (hasVersionedResources) {
+                val copyResBase = commandRunner(
+                    "cp -f \"${localPakFile.absolutePath}\" \"$resourceBasePath/$targetPakName\" && test -s \"$resourceBasePath/$targetPakName\""
+                )
+                if (!copyResBase.isSuccess) {
+                    onProgress("Lỗi chép gói dịch vào Resource/Base: ${copyResBase.stderr.ifBlank { "Không thể ghi tệp" }}", 0f)
+                    return@withContext false
+                }
+            }
+
+            // Sao chép hoặc dọn dẹp font
+            val cleanFontCmd = buildString {
+                append("rm -f \"${GameDetector.MODS_PATH}/WahuFont_\"*.pak \"${GameDetector.MODS_PATH}/Font_\"*.pak \"${GameDetector.MODS_PATH}/UTMAlexander_\"*.pak")
+                if (hasVersionedResources) {
+                    append(" \"$resourceBasePath/WahuFont_\"*.pak \"$resourceBasePath/Font_\"*.pak \"$resourceBasePath/UTMAlexander_\"*.pak")
+                }
+            }
+            commandRunner(cleanFontCmd)
+
             if (fontFileReady && fontOption.assetKeyword != null) {
-                val cleanFontCmd = "rm -f \"${GameDetector.MODS_PATH}/WahuFont_\"*.pak \"${GameDetector.MODS_PATH}/Font_\"*.pak \"$resourceBasePath/Font_\"*.pak"
-                ShizukuManager.executeCommand(cleanFontCmd)
-
                 val targetFontName = fontOption.targetFilename
-                ShizukuManager.executeCommand("cp -f \"${localFontFile.absolutePath}\" \"${GameDetector.MODS_PATH}/$targetFontName\"")
-                ShizukuManager.executeCommand("cp -f \"${localFontFile.absolutePath}\" \"$resourceBasePath/$targetFontName\"")
-            } else {
-                ShizukuManager.executeCommand("rm -f \"${GameDetector.MODS_PATH}/Font_\"*.pak \"$resourceBasePath/Font_\"*.pak")
+                val copyFontMods = commandRunner(
+                    "cp -f \"${localFontFile.absolutePath}\" \"${GameDetector.MODS_PATH}/$targetFontName\" && test -s \"${GameDetector.MODS_PATH}/$targetFontName\""
+                )
+                if (!copyFontMods.isSuccess) {
+                    onProgress("Lỗi chép phông chữ vào ~mods: ${copyFontMods.stderr.ifBlank { "Không thể ghi tệp" }}", 0f)
+                    return@withContext false
+                }
+                if (hasVersionedResources) {
+                    val copyFontBase = commandRunner(
+                        "cp -f \"${localFontFile.absolutePath}\" \"$resourceBasePath/$targetFontName\" && test -s \"$resourceBasePath/$targetFontName\""
+                    )
+                    if (!copyFontBase.isSuccess) {
+                        onProgress("Lỗi chép phông chữ vào Resource/Base: ${copyFontBase.stderr.ifBlank { "Không thể ghi tệp" }}", 0f)
+                        return@withContext false
+                    }
+                }
             }
 
-            // 5. Cập nhật danh sách Mount của Kuro Games (MountLang_*.txt và MountVH.txt)
-            onProgress("5/6: Đang thiết lập danh sách Mount (Kuro Hotpatch System)...", -1f)
-            val mountEntries = mutableListOf<String>()
-            mountEntries.add(generateMountEntry(localPakFile, "Resource/Base"))
-            if (fontFileReady && fontOption.assetKeyword != null) {
-                mountEntries.add(generateMountEntry(localFontFile, "Resource/Base"))
-            }
-
-            // Quét các file mount ngôn ngữ hiện có hoặc mặc định
-            val mountFiles = listOf("MountLang_en.txt", "MountLang_zh.txt", "MountLang_ja.txt", "MountLang_ko.txt", "MountVH.txt")
-            for (mFileName in mountFiles) {
-                val mountFilePath = "$resourceMountPath/$mFileName"
-                val readResult = ShizukuManager.executeCommand("cat \"$mountFilePath\" 2>/dev/null")
-                val oldContent = if (readResult.isSuccess) readResult.stdout else ""
-
-                // Tạo backup .orig_ngduong137 nếu chưa có
-                if (oldContent.isNotBlank()) {
-                    ShizukuManager.executeCommand("if [ ! -f \"$mountFilePath$BACKUP_SUFFIX\" ]; then cp \"$mountFilePath\" \"$mountFilePath$BACKUP_SUFFIX\"; fi")
+            // 5. Cập nhật danh sách Mount của Kuro Games (chỉ cập nhật MountLang_en.txt và file ngôn ngữ đang tồn tại)
+            if (hasVersionedResources) {
+                onProgress("5/6: Đang thiết lập danh sách Mount (Kuro Hotpatch System)...", -1f)
+                val mountEntries = mutableListOf<String>()
+                mountEntries.add(generateMountEntry(localPakFile, "Resource/Base", targetPakName))
+                if (fontFileReady && fontOption.assetKeyword != null) {
+                    mountEntries.add(generateMountEntry(localFontFile, "Resource/Base", fontOption.targetFilename))
                 }
 
-                val newMountContent = updateMountContent(
-                    oldContent,
-                    mountEntries,
-                    listOf("WuWaVH", "WUWAMOD", "_99_P", "_100_P", "Font_")
-                )
+                val optionalMountFiles = listOf("MountLang_zh.txt", "MountLang_ja.txt", "MountLang_ko.txt")
+                val targetMountFiles = mutableListOf("MountLang_en.txt")
+                for (optName in optionalMountFiles) {
+                    val existsRes = commandRunner("test -f \"$resourceMountPath/$optName\"")
+                    if (existsRes.isSuccess) {
+                        targetMountFiles.add(optName)
+                    }
+                }
 
-                val tempMountFile = File(cacheDir, "temp_$mFileName")
-                tempMountFile.writeText(newMountContent, Charsets.UTF_8)
-                ShizukuManager.executeCommand("cp -f \"${tempMountFile.absolutePath}\" \"$mountFilePath\"")
-                ShizukuManager.executeCommand("chmod 664 \"$mountFilePath\"")
-                tempMountFile.delete()
+                for (mFileName in targetMountFiles) {
+                    val mountFilePath = "$resourceMountPath/$mFileName"
+                    val readResult = commandRunner("cat \"$mountFilePath\" 2>/dev/null")
+                    val oldContent = if (readResult.isSuccess) readResult.stdout else ""
+
+                    if (oldContent.isNotBlank()) {
+                        commandRunner("if [ ! -f \"$mountFilePath$BACKUP_SUFFIX\" ]; then cp -f \"$mountFilePath\" \"$mountFilePath$BACKUP_SUFFIX\"; fi")
+                    }
+
+                    val newMountContent = updateMountContent(
+                        oldContent,
+                        mountEntries,
+                        listOf("WuWaVH", "WUWAMOD", "_99_P", "_100_P", "Font_", "WahuFont", "patch_temp", "font_temp")
+                    )
+
+                    val writeMountRes = writeRemoteTextFile(
+                        remotePath = mountFilePath,
+                        content = newMountContent,
+                        workDir = workDir,
+                        tempName = "temp_$mFileName",
+                        commandRunner = commandRunner
+                    )
+                    if (!writeMountRes.isSuccess) {
+                        onProgress("Lỗi cập nhật $mFileName: ${writeMountRes.stderr}", 0f)
+                        return@withContext false
+                    }
+                }
+            } else {
+                onProgress("5/6: Bỏ qua Kuro Mount (chưa thấy thư mục version), dùng ~mods...", -1f)
             }
 
             // 6. Cấu hình Engine.ini (Tỷ lệ chữ & Kuro.Script.EnableCSharpEnv=0)
             val percent = (fontScale * 100).toInt()
             onProgress("6/6: Đang áp dụng cỡ chữ ($percent%) & tối ưu engine...", -1f)
             try {
-                ShizukuManager.executeCommand("mkdir -p \"${GameDetector.CONFIG_ANDROID_PATH}\"")
-                val readIniResult = ShizukuManager.executeCommand("cat \"${GameDetector.ENGINE_INI_PATH}\" 2>/dev/null")
+                commandRunner("mkdir -p \"${GameDetector.CONFIG_ANDROID_PATH}\"")
+                val readIniResult = commandRunner("cat \"${GameDetector.ENGINE_INI_PATH}\" 2>/dev/null")
                 var iniContent = if (readIniResult.isSuccess) readIniResult.stdout else ""
 
                 iniContent = updateEngineIniScale(iniContent, fontScale)
                 if (disableCSharpEnv) {
                     iniContent = updateEngineIniCSharpEnv(iniContent, true)
-                    // Xóa cờ ép bật C# trong UE4CommandLine.txt nếu có
-                    ShizukuManager.executeCommand("if [ -f \"${GameDetector.UE4_CMD_LINE_PATH}\" ]; then sed -i 's/-ForceEnableCSharpEnvironment//g' \"${GameDetector.UE4_CMD_LINE_PATH}\"; fi")
+                    commandRunner("if [ -f \"${GameDetector.UE4_CMD_LINE_PATH}\" ]; then sed -i 's/-ForceEnableCSharpEnvironment//g' \"${GameDetector.UE4_CMD_LINE_PATH}\"; fi")
                 }
 
-                val localIniFile = File(cacheDir, "Engine.ini")
-                localIniFile.writeText(iniContent, Charsets.UTF_8)
-                ShizukuManager.executeCommand("cp -f \"${localIniFile.absolutePath}\" \"${GameDetector.ENGINE_INI_PATH}\"")
-                ShizukuManager.executeCommand("chmod 664 \"${GameDetector.ENGINE_INI_PATH}\"")
-                localIniFile.delete()
+                writeRemoteTextFile(
+                    remotePath = GameDetector.ENGINE_INI_PATH,
+                    content = iniContent,
+                    workDir = workDir,
+                    tempName = "Engine.ini",
+                    commandRunner = commandRunner
+                )
             } catch (_: Exception) {}
 
-            // Cấp toàn quyền cho tệp nạp
-            ShizukuManager.executeCommand("chmod -R 777 \"${GameDetector.MODS_PATH}\" \"$resourceBasePath\"")
+            // Cấp quyền đọc/ghi cho các tệp mod đã nạp (không chạm tệp gốc của game)
+            val chmodCmd = buildString {
+                append("chmod -R 777 \"${GameDetector.MODS_PATH}\" 2>/dev/null || true")
+                if (hasVersionedResources) {
+                    append("; chmod 664 \"$resourceBasePath/$targetPakName\" 2>/dev/null || true")
+                    if (fontFileReady && fontOption.assetKeyword != null) {
+                        append("; chmod 664 \"$resourceBasePath/${fontOption.targetFilename}\" 2>/dev/null || true")
+                    }
+                }
+            }
+            commandRunner(chmodCmd)
 
             onProgress("Hoàn tất! Mở Wuthering Waves -> Cài đặt (Settings) -> Ngôn ngữ (Language) -> Chọn English.", 1f)
             true
@@ -529,32 +753,44 @@ object PatchInstaller {
         fontOption: FontOption,
         fontSizeScale: FontSizeScale,
         onProgress: (status: String, progressPercent: Float) -> Unit
-    ): Boolean = installPatch(context, nameStyle, fontOption, fontSizeScale.scaleValue, true, onProgress)
+    ): Boolean = installPatch(
+        context = context,
+        nameStyle = nameStyle,
+        fontOption = fontOption,
+        fontScale = fontSizeScale.scaleValue,
+        disableCSharpEnv = true,
+        localPakUri = null,
+        onProgress = onProgress
+    )
 
     /**
      * Gỡ bỏ hoàn toàn bản dịch và khôi phục cài đặt gốc của game
      */
     suspend fun uninstallPatch(
         context: Context? = null,
+        commandRunner: suspend (String) -> ShellResult = { ShizukuManager.executeCommand(it) },
         onProgress: (status: String, progressPercent: Float) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             onProgress("Đang khôi phục cài đặt gốc và dọn dẹp hệ thống...", -1f)
+            val workDir = context?.let { getWorkDir(it) }
 
             // 1. Dừng game
-            ShizukuManager.executeCommand("am force-stop ${GameDetector.activePackage} >/dev/null 2>&1 || true")
+            commandRunner("am force-stop ${GameDetector.activePackage} >/dev/null 2>&1 || true")
 
             // 2. Khôi phục cỡ chữ về chuẩn 1.0f và khôi phục môi trường C# trong Engine.ini
             try {
-                val readIniResult = ShizukuManager.executeCommand("cat \"${GameDetector.ENGINE_INI_PATH}\"")
+                val readIniResult = commandRunner("cat \"${GameDetector.ENGINE_INI_PATH}\" 2>/dev/null")
                 if (readIniResult.isSuccess && readIniResult.stdout.isNotBlank()) {
                     var resetIni = resetEngineIniScale(readIniResult.stdout)
                     resetIni = updateEngineIniCSharpEnv(resetIni, false)
-                    val localIniFile = if (context != null) File(context.cacheDir, "Engine.ini") else File.createTempFile("Engine", ".ini")
-                    localIniFile.writeText(resetIni, Charsets.UTF_8)
-                    ShizukuManager.executeCommand("cp -f \"${localIniFile.absolutePath}\" \"${GameDetector.ENGINE_INI_PATH}\"")
-                    ShizukuManager.executeCommand("chmod 664 \"${GameDetector.ENGINE_INI_PATH}\"")
-                    localIniFile.delete()
+                    writeRemoteTextFile(
+                        remotePath = GameDetector.ENGINE_INI_PATH,
+                        content = resetIni,
+                        workDir = workDir,
+                        tempName = "Engine.ini",
+                        commandRunner = commandRunner
+                    )
                 }
             } catch (_: Exception) {}
 
@@ -563,23 +799,27 @@ object PatchInstaller {
             val resourceBasePath = GameDetector.getResourceBasePath(ver)
             val resourceMountPath = GameDetector.getResourceMountPath(ver)
 
-            val mountFiles = listOf("MountLang_en.txt", "MountLang_zh.txt", "MountLang_ja.txt", "MountLang_ko.txt", "MountVH.txt")
+            val mountFiles = listOf("MountLang_en.txt", "MountLang_zh.txt", "MountLang_ja.txt", "MountLang_ko.txt")
             for (mFileName in mountFiles) {
                 val mountFilePath = "$resourceMountPath/$mFileName"
                 val backupFilePath = "$mountFilePath$BACKUP_SUFFIX"
 
-                // Nếu có file backup thì khôi phục lại
                 val restoreCmd = "if [ -f \"$backupFilePath\" ]; then cp -f \"$backupFilePath\" \"$mountFilePath\" && rm -f \"$backupFilePath\"; " +
                     "else if [ -f \"$mountFilePath\" ]; then " +
-                    "sed -i '/WuWaVH/d; /_99_P/d; /_100_P/d; /Font_/d' \"$mountFilePath\"; " +
+                    "sed -i '/WuWaVH/d; /WUWAMOD/d; /_99_P/d; /_100_P/d; /Font_/d; /WahuFont/d; /patch_temp/d; /font_temp/d' \"$mountFilePath\"; " +
                     "fi; fi"
-                ShizukuManager.executeCommand(restoreCmd)
+                commandRunner(restoreCmd)
             }
+            commandRunner("rm -f \"$resourceMountPath/MountVH.txt\" \"$resourceMountPath/MountVH.txt$BACKUP_SUFFIX\"")
 
             // 4. Xóa tệp pak Việt hóa và Font trong cả Resource/Base và ~mods
             val rmCmd = "rm -rf \"${GameDetector.MODS_PATH}\" \"${GameDetector.LEGACY_MODS_PATH}\" " +
-                "&& rm -f \"$resourceBasePath/WuWaVH\"*.pak \"$resourceBasePath/Font_\"*.pak \"$resourceBasePath/UTMAlexander_\"*.pak"
-            ShizukuManager.executeCommand(rmCmd)
+                "&& rm -f \"$resourceBasePath/WuWaVH\"*.pak \"$resourceBasePath/WUWAMOD_\"*.pak \"$resourceBasePath/WahuFont_\"*.pak \"$resourceBasePath/Font_\"*.pak \"$resourceBasePath/UTMAlexander_\"*.pak"
+            val rmRes = commandRunner(rmCmd)
+            if (!rmRes.isSuccess) {
+                onProgress("Lỗi dọn dẹp tệp mod: ${rmRes.stderr}", 0f)
+                return@withContext false
+            }
 
             onProgress("Đã gỡ bỏ bản dịch hoàn toàn. Game đã quay lại ngôn ngữ và cỡ chữ gốc!", 1f)
             true
@@ -631,24 +871,27 @@ object PatchInstaller {
 
             val newContent = updateMountContent(oldContent, listOf(mountEntry), listOf(pakNameWithoutExt))
 
-            val tempFile = File.createTempFile("mount_", ".txt")
-            tempFile.writeText(newContent, Charsets.UTF_8)
-            ShizukuManager.executeCommand("cp -f \"${tempFile.absolutePath}\" \"$mountFilePath\"")
-            ShizukuManager.executeCommand("chmod 664 \"$mountFilePath\"")
-            tempFile.delete()
+            writeRemoteTextFile(
+                remotePath = mountFilePath,
+                content = newContent,
+                workDir = null,
+                tempName = "mount.txt"
+            )
 
             // Tự động đảm bảo tắt CSharpEnv nếu là mod kịch bản
             if (!isSkin) {
                 val readIni = ShizukuManager.executeCommand("cat \"${GameDetector.ENGINE_INI_PATH}\" 2>/dev/null")
                 val curIni = if (readIni.isSuccess) readIni.stdout else ""
                 val updatedIni = updateEngineIniCSharpEnv(curIni, true)
-                val tempIni = File.createTempFile("Engine", ".ini")
-                tempIni.writeText(updatedIni, Charsets.UTF_8)
-                ShizukuManager.executeCommand("cp -f \"${tempIni.absolutePath}\" \"${GameDetector.ENGINE_INI_PATH}\"")
-                tempIni.delete()
+                writeRemoteTextFile(
+                    remotePath = GameDetector.ENGINE_INI_PATH,
+                    content = updatedIni,
+                    workDir = null,
+                    tempName = "Engine.ini"
+                )
             }
 
-            ShizukuManager.executeCommand("chmod -R 777 \"$resourceBasePath\" \"${GameDetector.MODS_PATH}\"")
+            ShizukuManager.executeCommand("chmod -R 777 \"${GameDetector.MODS_PATH}\" 2>/dev/null || true; chmod 664 \"$resourceBasePath/$safeFileName\" 2>/dev/null || true")
             onProgress("Cài đặt ${if (isSkin) "Skin" else "Mod"} thành công!", 1f)
             true
         } catch (e: Exception) {
@@ -709,11 +952,16 @@ object PatchInstaller {
             val readIni = ShizukuManager.executeCommand("cat \"${GameDetector.ENGINE_INI_PATH}\" 2>/dev/null")
             val curIni = if (readIni.isSuccess) readIni.stdout else ""
             val updatedIni = updateEngineIniCSharpEnv(curIni, disable)
-            val tempIni = File.createTempFile("Engine", ".ini")
-            tempIni.writeText(updatedIni, Charsets.UTF_8)
-            ShizukuManager.executeCommand("cp -f \"${tempIni.absolutePath}\" \"${GameDetector.ENGINE_INI_PATH}\"")
-            ShizukuManager.executeCommand("chmod 664 \"${GameDetector.ENGINE_INI_PATH}\"")
-            tempIni.delete()
+            val writeRes = writeRemoteTextFile(
+                remotePath = GameDetector.ENGINE_INI_PATH,
+                content = updatedIni,
+                workDir = null,
+                tempName = "Engine.ini"
+            )
+            if (!writeRes.isSuccess) {
+                onProgress("Lỗi cập nhật Engine.ini: ${writeRes.stderr}")
+                return@withContext false
+            }
             onProgress(if (disable) "Đã tắt C# Runtime (Kuro.Script.EnableCSharpEnv=0)" else "Đã khôi phục C# Runtime mặc định")
             true
         } catch (e: Exception) {
@@ -765,11 +1013,12 @@ object PatchInstaller {
             val readResult = ShizukuManager.executeCommand("cat \"$mountFilePath\" 2>/dev/null")
             if (readResult.isSuccess && readResult.stdout.isNotBlank()) {
                 val newContent = updateMountContent(readResult.stdout, emptyList(), listOf(item.pakBaseName))
-                val tempFile = File.createTempFile("mount_", ".txt")
-                tempFile.writeText(newContent, Charsets.UTF_8)
-                ShizukuManager.executeCommand("cp -f \"${tempFile.absolutePath}\" \"$mountFilePath\"")
-                ShizukuManager.executeCommand("chmod 664 \"$mountFilePath\"")
-                tempFile.delete()
+                writeRemoteTextFile(
+                    remotePath = mountFilePath,
+                    content = newContent,
+                    workDir = null,
+                    tempName = "mount.txt"
+                )
             }
 
             ShizukuManager.executeCommand("rm -f \"$resourceBasePath/${item.fileName}\" \"${GameDetector.MODS_PATH}/${item.fileName}\"")

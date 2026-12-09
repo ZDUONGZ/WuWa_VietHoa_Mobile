@@ -12,9 +12,7 @@ data class GameStatus(
 
 object GameDetector {
     val SUPPORTED_PACKAGES = listOf(
-        "com.kurogame.wutheringwaves.global",
-        "com.kurogame.wutheringwaves.bilibili",
-        "com.kurogame.wutheringwaves"
+        "com.kurogame.wutheringwaves.global"
     )
     var activePackage: String = SUPPORTED_PACKAGES[0]
     var activeVersion: String = ""
@@ -81,7 +79,7 @@ object GameDetector {
             append("if [ -d \"\$base\" ]; then ")
             append("res=0; pat=0; ver=\"none\"; ")
             append("if [ -d \"\$base/Client/Saved/Resources\" ]; then ")
-            append("v=\$(find \"\$base/Client/Saved/Resources\" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -E '/[0-9]+\\.[0-9]+\\.[0-9]+$' | sort | tail -n 1 | awk -F'/' '{print \$NF}'); ")
+            append("v=\$(find \"\$base/Client/Saved/Resources\" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -E '/[0-9]+\\.[0-9]+\\.[0-9]+$' | awk -F'/' '{print \$NF}' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1); ")
             append("if [ -n \"\$v\" ]; then res=1; ver=\"\$v\"; else res=1; fi; ")
             append("fi; ")
             // Kiểm tra mod/VH trong ~mods

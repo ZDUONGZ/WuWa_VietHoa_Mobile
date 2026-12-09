@@ -1,6 +1,9 @@
 package com.wuwa.viethoa.installer
 
+import com.wuwa.viethoa.shizuku.ShellResult
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -212,10 +215,124 @@ class InstallerLogicTest {
     fun testUpdateEngineIniCSharpEnv() {
         val emptyIni = ""
         val disabled = PatchInstaller.updateEngineIniCSharpEnv(emptyIni, disableCSharp = true)
+        assertTrue(disabled.contains("[/Script/Engine.Engine]"))
         assertTrue(disabled.contains("Kuro.Script.EnableCSharpEnv=0"))
+
+        val withExistingSection = "[/Script/Engine.Engine]\nNetClientTicksPerSecond=60\n"
+        val inserted = PatchInstaller.updateEngineIniCSharpEnv(withExistingSection, disableCSharp = true)
+        assertEquals(1, Regex("\\[/Script/Engine\\.Engine\\]").findAll(inserted).count())
+        assertTrue(inserted.contains("Kuro.Script.EnableCSharpEnv=0"))
 
         val enabled = PatchInstaller.updateEngineIniCSharpEnv(disabled, disableCSharp = false)
         assertTrue(!enabled.contains("Kuro.Script.EnableCSharpEnv=0"))
+    }
+
+    @Test
+    fun testFindMatchingPakAssetExcludesFontPaks() {
+        val assets = listOf(
+            ReleaseAsset("Font_EN_100_P.pak", "http://example.com/font_en.pak", 1000),
+            ReleaseAsset("WahuFont_EN_100_P.pak", "http://example.com/wahu_en.pak", 1000),
+            ReleaseAsset("WuWaVHEN_99_P.pak", "http://example.com/text_en.pak", 2000)
+        )
+        val matched = PatchInstaller.findMatchingPakAsset(assets, NameStyle.ENGLISH)
+        assertNotNull(matched)
+        assertEquals("WuWaVHEN_99_P.pak", matched?.name)
+    }
+
+    @Test
+    fun testIsValidPakFileRejectsInvalidAndAcceptsBundledFontPaks() {
+        val fakeHtml = File.createTempFile("fake_404", ".pak")
+        try {
+            fakeHtml.writeText("<html><body>404 Not Found</body></html>", Charsets.UTF_8)
+            assertFalse(PatchInstaller.isValidPakFile(fakeHtml))
+        } finally {
+            fakeHtml.delete()
+        }
+
+        val bundledFontsDir = File("app/src/main/assets/fonts")
+        if (bundledFontsDir.exists()) {
+            val expectedPaks = listOf(
+                "Font_BeVietnamPro_100_P.pak",
+                "Font_Gloria_100_P.pak",
+                "Font_Montserrat_100_P.pak"
+            )
+            for (pakName in expectedPaks) {
+                val pakFile = File(bundledFontsDir, pakName)
+                assertTrue("Missing bundled font pak: $pakName", pakFile.exists())
+                assertTrue("Invalid bundled font pak: $pakName", PatchInstaller.isValidPakFile(pakFile))
+            }
+        }
+    }
+
+    @Test
+    fun testLocalPakCandidateNames() {
+        val en = PatchInstaller.localPakCandidateNames(NameStyle.ENGLISH)
+        assertTrue(en.contains("WuWaVHEN_99_P.pak"))
+        val hv = PatchInstaller.localPakCandidateNames(NameStyle.HAN_VIET)
+        assertTrue(hv.contains("WuWaVHHanViet_99_P.pak"))
+    }
+
+    @Test
+    fun testUninstallPatchReportsFailureWhenCleanupFails() = runBlocking {
+        GameDetector.activePackage = "com.kurogame.wutheringwaves.global"
+        GameDetector.activeVersion = "3.8.0"
+        val commands = mutableListOf<String>()
+
+        val ok = PatchInstaller.uninstallPatch(
+            context = null,
+            commandRunner = { cmd ->
+                commands.add(cmd)
+                if (cmd.startsWith("rm -rf")) {
+                    ShellResult(1, "", "Permission denied")
+                } else {
+                    ShellResult(0, "", "")
+                }
+            }
+        ) { _, _ -> }
+
+        assertFalse(ok)
+        assertTrue(commands.any { it.contains("WahuFont_") && it.contains("Resource/Base") })
+        assertTrue(commands.any { it.contains("MountVH.txt") })
+        assertTrue(commands.any { it.contains("patch_temp") && it.contains("font_temp") })
+    }
+
+    @Test
+    fun testGenerateMountEntryUsesExplicitTargetFilename() {
+        val temp = File.createTempFile("patch_temp", ".pak")
+        try {
+            temp.writeText("WuWaPakContent", Charsets.UTF_8)
+            val entry = PatchInstaller.generateMountEntry(temp, "Resource/Base", "WuWaVHEN_99_P.pak")
+            assertTrue(entry.startsWith("Resource/Base/WuWaVHEN_99_P,${temp.length()},"))
+            assertFalse(entry.contains("patch_temp"))
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun testWriteRemoteTextFileDoesNotFailOnChmodPermissionDenied() = runBlocking {
+        val tmpDir = File.createTempFile("work_dir", "").apply {
+            delete()
+            mkdirs()
+        }
+        try {
+            val captured = mutableListOf<String>()
+            val res = PatchInstaller.writeRemoteTextFile(
+                remotePath = "/sdcard/Android/data/pkg/Mount/MountLang_en.txt",
+                content = "::Mount::\n::Del::\n",
+                workDir = tmpDir,
+                tempName = "temp_MountLang_en.txt",
+                commandRunner = { cmd ->
+                    captured.add(cmd)
+                    ShellResult(0, "", "")
+                }
+            )
+            assertTrue(res.isSuccess)
+            assertTrue(captured.single().contains("chmod 664"))
+            assertTrue(captured.single().contains("|| true"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 
     @Test

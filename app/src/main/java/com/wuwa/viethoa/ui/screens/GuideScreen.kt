@@ -174,7 +174,7 @@ fun GuideScreen(
                 Text(
                     text = "• Hỗ trợ cốt truyện chính tuyến, nhiệm vụ và thuật ngữ Wuthering Waves.\n" +
                         "• Tùy chọn 2 phong cách tên (Quốc tế / Hán Việt) và 4 tùy chọn phông chữ.\n" +
-                        "• Tự động nhận diện bản Global, Bilibili và sửa lỗi OBB GetApps khi cần.",
+                        "• Tự động nhận diện Wuthering Waves bản Global và sửa lỗi OBB GetApps khi cần.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary
                 )

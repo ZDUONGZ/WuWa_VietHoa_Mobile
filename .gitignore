@@ -22,6 +22,7 @@ logcat*.txt
 test_*.db
 clean_en_backup/
 clean_3718_en/
+clean_*/
 latest_*
 old_*
 output/

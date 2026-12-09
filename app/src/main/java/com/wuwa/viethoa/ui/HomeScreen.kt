@@ -1,5 +1,10 @@
 package com.wuwa.viethoa.ui
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,6 +80,17 @@ fun HomeScreen(
     var selectedNameStyle by remember { mutableStateOf(NameStyle.ENGLISH) }
     var selectedFont by remember { mutableStateOf(FontOption.BE_VIETNAM_PRO) }
     var fontScalePercent by remember { mutableIntStateOf(110) }
+    var selectedLocalPakUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedLocalPakName by remember { mutableStateOf<String?>(null) }
+
+    val pakPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            selectedLocalPakUri = uri
+            selectedLocalPakName = resolveDisplayName(context, uri)
+        }
+    }
 
     var isOperating by remember { mutableStateOf(false) }
     var progressPercent by remember { mutableStateOf(-1f) }
@@ -180,6 +196,12 @@ fun HomeScreen(
                             onFontChange = { selectedFont = it },
                             fontScalePercent = fontScalePercent,
                             onFontScaleChange = { fontScalePercent = it },
+                            selectedLocalPakName = selectedLocalPakName,
+                            onPickLocalPak = { pakPickerLauncher.launch(arrayOf("*/*")) },
+                            onClearLocalPak = {
+                                selectedLocalPakUri = null
+                                selectedLocalPakName = null
+                            },
                             isOperating = isOperating,
                             progressPercent = progressPercent,
                             statusLog = statusLog,
@@ -198,7 +220,8 @@ fun HomeScreen(
                                         context = context,
                                         nameStyle = selectedNameStyle,
                                         fontOption = selectedFont,
-                                        fontScale = fontScalePercent / 100f
+                                        fontScale = fontScalePercent / 100f,
+                                        localPakUri = selectedLocalPakUri
                                     ) { status, percent ->
                                         statusLog = status
                                         progressPercent = percent
@@ -282,6 +305,26 @@ private fun AppBottomNavBar(
             )
         }
     }
+}
+
+private fun resolveDisplayName(context: Context, uri: Uri): String {
+    try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx != -1 && cursor.moveToFirst()) {
+                val name = cursor.getString(idx)
+                if (!name.isNullOrBlank()) return name
+            }
+        }
+    } catch (_: Exception) {
+    }
+    return uri.lastPathSegment?.substringAfterLast('/') ?: "custom_patch.pak"
 }
 
 @Preview(name = "Tab Việt Hóa", showBackground = true, widthDp = 390, heightDp = 844)

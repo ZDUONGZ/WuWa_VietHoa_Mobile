@@ -1,6 +1,8 @@
 package com.wuwa.viethoa.ui.screens
 
 import android.content.Context
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -109,6 +112,9 @@ fun PatchScreen(
     onFontChange: (FontOption) -> Unit,
     fontScalePercent: Int,
     onFontScaleChange: (Int) -> Unit,
+    selectedLocalPakName: String? = null,
+    onPickLocalPak: () -> Unit = {},
+    onClearLocalPak: () -> Unit = {},
     isOperating: Boolean,
     progressPercent: Float,
     statusLog: String,
@@ -204,6 +210,9 @@ fun PatchScreen(
                         onFontChange = onFontChange,
                         fontScalePercent = fontScalePercent,
                         onFontScaleChange = onFontScaleChange,
+                        selectedLocalPakName = selectedLocalPakName,
+                        onPickLocalPak = onPickLocalPak,
+                        onClearLocalPak = onClearLocalPak,
                         enabled = !isOperating
                     )
                 }
@@ -442,13 +451,26 @@ private fun LaunchGameButton(context: Context) {
     FilledTonalButton(
         onClick = {
             val pm = context.packageManager
-            val intent = pm.getLaunchIntentForPackage(GameDetector.activePackage)
-                ?: GameDetector.SUPPORTED_PACKAGES.firstNotNullOfOrNull { pm.getLaunchIntentForPackage(it) }
+            val intent = (
+                pm.getLaunchIntentForPackage(GameDetector.activePackage)
+                    ?: GameDetector.SUPPORTED_PACKAGES.firstNotNullOfOrNull { pm.getLaunchIntentForPackage(it) }
+                )?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
             if (intent != null) {
                 try {
                     context.startActivity(intent)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Toast.makeText(
+                        context,
+                        "Không thể mở game: ${e.message ?: "lỗi không xác định"}",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
+            } else {
+                Toast.makeText(
+                    context,
+                    "Không tìm thấy Wuthering Waves trên thiết bị",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         },
         modifier = Modifier
@@ -553,6 +575,9 @@ private fun DetailedConfigPanel(
     onFontChange: (FontOption) -> Unit,
     fontScalePercent: Int,
     onFontScaleChange: (Int) -> Unit,
+    selectedLocalPakName: String?,
+    onPickLocalPak: () -> Unit,
+    onClearLocalPak: () -> Unit,
     enabled: Boolean
 ) {
     val beVietnamFont = remember { FontFamily(Font(R.font.be_vietnam_pro_medium)) }
@@ -798,6 +823,68 @@ private fun DetailedConfigPanel(
                     fontStyle = FontStyle.Normal,
                     color = TextPrimary
                 )
+            }
+
+            HorizontalDivider(color = OutlineSubtle)
+
+            Text(
+                text = "Nguồn gói dịch (.pak)",
+                style = MaterialTheme.typography.labelLarge,
+                color = TextPrimary
+            )
+
+            Text(
+                text = if (selectedLocalPakName != null) {
+                    "Đã chọn từ máy: $selectedLocalPakName"
+                } else {
+                    "Mặc định: tự tải từ GitHub hoặc dùng tệp sẵn có trong thư mục Download."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (selectedLocalPakName != null) PrimaryMint else TextSecondary
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onPickLocalPak,
+                    enabled = enabled,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, OutlineMint),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryMint),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FolderOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (selectedLocalPakName != null) "Đổi file .pak" else "Chọn file .pak từ máy",
+                        style = MaterialTheme.typography.labelMedium,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                if (selectedLocalPakName != null) {
+                    OutlinedButton(
+                        onClick = onClearLocalPak,
+                        enabled = enabled,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, OutlineSubtle),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Tự động",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
             }
         }
     }
