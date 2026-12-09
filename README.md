@@ -6,7 +6,7 @@
 
 - **Không cần Root:** Cài đặt và gỡ bản Việt Hóa an toàn qua quyền Shizuku.
 - **Tùy biến linh hoạt:** Chọn kiểu tên nhân vật (Quốc tế / Hán Việt), phông chữ và cỡ chữ trong game, có khung xem trước.
-- **Tự động nhận diện:** Hỗ trợ bản Global, Bilibili và nội địa Trung Quốc; hỗ trợ mở game nhanh và khôi phục bản gốc trước khi cập nhật game.
+- **Tự động nhận diện:** Hỗ trợ bản Global; hỗ trợ mở game nhanh và khôi phục bản gốc trước khi cập nhật game.
 
 ## Cách sử dụng
 
